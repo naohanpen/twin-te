@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/civil"
+	schoolcalendardomain "github.com/twin-te/twin-te/back/module/schoolcalendar/domain"
 	timetabledomain "github.com/twin-te/twin-te/back/module/timetable/domain"
 	unifieddomain "github.com/twin-te/twin-te/back/module/unified/domain"
 )
@@ -109,6 +110,11 @@ func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule)
 		var exceptions, additions []civil.DateTime
 		var until civil.DateTime
 
+		classModules := make(map[schoolcalendardomain.Module]struct{})
+		for m := item.moduleStart; m <= item.moduleEnd; m++ {
+			classModules[unifieddomain.TimetableModuleToSchoolCalendarModule[m]] = struct{}{}
+		}
+
 		for idx, m := range modules {
 			if m.Module == unifieddomain.TimetableModuleToSchoolCalendarModule[item.moduleStart] {
 				date := nextWeekday(m.Start, item.day)
@@ -129,6 +135,13 @@ func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule)
 					}
 					d = d.AddDays(1)
 				}
+			}
+			if _, ok := classModules[m.Module]; !ok {
+				// The merged schedule spans a module without classes, such as WinterVacation between FallB and FallC.
+				for d := nextWeekday(m.Start, item.day); !d.After(m.End); d = d.AddDays(7) {
+					exceptions = append(exceptions, newCivilDateTime(d, GetPeriodStart(item.periodStart)))
+				}
+				continue
 			}
 			for _, d := range m.Exceptions[item.day] {
 				exceptions = append(exceptions, newCivilDateTime(d, GetPeriodStart(item.periodStart)))
