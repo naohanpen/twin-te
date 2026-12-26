@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/civil"
+	"github.com/samber/lo"
 	timetabledomain "github.com/twin-te/twin-te/back/module/timetable/domain"
 	unifieddomain "github.com/twin-te/twin-te/back/module/unified/domain"
 )
@@ -35,8 +36,7 @@ func newCivilDateTime(date civil.Date, t civil.Time) civil.DateTime {
 
 func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule) []Schedule {
 	type item struct {
-		moduleStart timetabledomain.Module
-		moduleEnd   timetabledomain.Module
+		module      timetabledomain.Module
 		day         time.Weekday
 		periodStart timetabledomain.Period
 		periodEnd   timetabledomain.Period
@@ -49,8 +49,7 @@ func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule)
 			continue
 		}
 		items = append(items, item{
-			moduleStart: s.Module,
-			moduleEnd:   s.Module,
+			module:      s.Module,
 			day:         s.Day.Weekday(),
 			periodStart: s.Period,
 			periodEnd:   s.Period,
@@ -59,8 +58,8 @@ func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule)
 	}
 
 	sort.Slice(items, func(i, j int) bool {
-		if items[i].moduleStart != items[j].moduleStart {
-			return items[i].moduleStart < items[j].moduleStart
+		if items[i].module != items[j].module {
+			return items[i].module < items[j].module
 		}
 		if items[i].day != items[j].day {
 			return items[i].day < items[j].day
@@ -77,24 +76,10 @@ func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule)
 		item := &items[i]
 		for j := i + 1; j < len(items); j++ {
 			v := items[j]
-			if item.day != v.day || item.moduleStart != v.moduleStart || item.location != v.location || item.periodEnd+1 != v.periodStart {
+			if item.day != v.day || item.module != v.module || item.location != v.location || item.periodEnd+1 != v.periodStart {
 				continue
 			}
 			item.periodEnd = v.periodEnd
-			removed[j] = struct{}{}
-		}
-	}
-	for i := range items {
-		if _, ok := removed[i]; ok {
-			continue
-		}
-		item := &items[i]
-		for j := i + 1; j < len(items); j++ {
-			v := items[j]
-			if item.day != v.day || item.periodStart != v.periodStart || item.periodEnd != v.periodEnd || item.location != v.location || item.moduleEnd+1 != v.moduleStart {
-				continue
-			}
-			item.moduleEnd = v.moduleEnd
 			removed[j] = struct{}{}
 		}
 	}
@@ -105,52 +90,31 @@ func GetSchedules(modules []SchoolCalendarModule, ss []timetabledomain.Schedule)
 			continue
 		}
 
-		var startTime, endTime civil.DateTime
-		var exceptions, additions []civil.DateTime
-		var until civil.DateTime
-
-		for idx, m := range modules {
-			if m.Module == unifieddomain.TimetableModuleToSchoolCalendarModule[item.moduleStart] {
-				date := nextWeekday(m.Start, item.day)
-				startTime = newCivilDateTime(date, GetPeriodStart(item.periodStart))
-				endTime = newCivilDateTime(date, GetPeriodEnd(item.periodEnd))
-			}
-			if startTime.IsZero() {
-				continue
-			}
-			if m.Module > unifieddomain.TimetableModuleToSchoolCalendarModule[item.moduleStart] {
-				if idx == 0 {
-					continue
-				}
-				d := modules[idx-1].End.AddDays(1)
-				for d.Before(m.Start) {
-					if d.In(JST).Weekday() == item.day {
-						exceptions = append(exceptions, newCivilDateTime(d, GetPeriodStart(item.periodStart)))
-					}
-					d = d.AddDays(1)
-				}
-			}
-			for _, d := range m.Exceptions[item.day] {
-				exceptions = append(exceptions, newCivilDateTime(d, GetPeriodStart(item.periodStart)))
-			}
-			for _, d := range m.Additions[item.day] {
-				additions = append(additions, newCivilDateTime(d, GetPeriodStart(item.periodStart)))
-			}
-			if m.Module == unifieddomain.TimetableModuleToSchoolCalendarModule[item.moduleEnd] {
-				until = newCivilDateTime(m.End, civil.Time{Hour: 23, Minute: 59})
-				break
-			}
-		}
-
-		if startTime.IsZero() {
+		// Schedules are not merged across modules, so that vacations between them are never included.
+		// SpringVacation appears twice in an academic year, and classes are held in the latter one, not in April.
+		m, _, ok := lo.FindLastIndexOf(modules, func(m SchoolCalendarModule) bool {
+			return m.Module == unifieddomain.TimetableModuleToSchoolCalendarModule[item.module]
+		})
+		if !ok {
 			continue
 		}
 
+		date := nextWeekday(m.Start, item.day)
+		periodStart := GetPeriodStart(item.periodStart)
+
+		var exceptions, additions []civil.DateTime
+		for _, d := range m.Exceptions[item.day] {
+			exceptions = append(exceptions, newCivilDateTime(d, periodStart))
+		}
+		for _, d := range m.Additions[item.day] {
+			additions = append(additions, newCivilDateTime(d, periodStart))
+		}
+
 		result = append(result, Schedule{
-			StartTime:  startTime,
-			EndTime:    endTime,
+			StartTime:  newCivilDateTime(date, periodStart),
+			EndTime:    newCivilDateTime(date, GetPeriodEnd(item.periodEnd)),
 			Weekday:    item.day,
-			Until:      until,
+			Until:      newCivilDateTime(m.End, civil.Time{Hour: 23, Minute: 59}),
 			Exceptions: exceptions,
 			Additions:  additions,
 			Location:   item.location,
